@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Шахматы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#1c1c1e);--hint:var(--tg-theme-hint-color,#86868b);--btn:var(--tg-theme-button-color,#2c2c2e);--btnfg:var(--tg-theme-button-text-color,#fff);--sec:var(--tg-theme-secondary-bg-color,#f2f2f4);--lt:#ecebe3;--dk:#8f9e86}
+@media(prefers-color-scheme:dark){:root{--bg:var(--tg-theme-bg-color,#18181a);--fg:var(--tg-theme-text-color,#f2f2f4);--hint:var(--tg-theme-hint-color,#8e8e93);--btn:var(--tg-theme-button-color,#e8e8ea);--btnfg:var(--tg-theme-button-text-color,#18181a);--sec:var(--tg-theme-secondary-bg-color,#26262a)}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:manipulation;user-select:none}
+#app{max-width:480px;margin:0 auto;padding:16px 4vw 24px}
+h1{font-size:22px;font-weight:600;margin:8px 0 20px}
+.lbl{color:var(--hint);font-size:14px;margin:18px 0 8px}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+button{font:inherit;color:var(--fg);background:var(--sec);border:0;border-radius:8px;padding:10px 14px;cursor:pointer}
+.seg button.on,button.primary{background:var(--btn);color:var(--btnfg)}
+button.primary{width:100%;margin-top:28px;padding:13px}
+#status{height:24px;margin:0 0 10px;font-size:15px}
+#board{--sq:calc(min(92vw,480px)/8);display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));width:min(92vw,480px);height:min(92vw,480px);border-radius:4px;overflow:hidden}
+.sq{position:relative;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;font-size:calc(var(--sq)*.8);line-height:1}
+.lt{background:var(--lt)}.dk{background:var(--dk)}
+.lm{background:#cdd69a}.sel{background:#e8d76a}.chk{background:#e58b82}.pm{background:#9dbfe0}
+.w{color:#fff;text-shadow:1px 0 #333,-1px 0 #333,0 1px #333,0 -1px #333}
+.b{color:#1b1b1b}
+.mv::after{content:"";position:absolute;width:30%;height:30%;border-radius:50%;background:rgba(0,0,0,.28)}
+.cp::after{width:88%;height:88%;background:none;border:3px solid rgba(0,0,0,.28)}
+.row{display:flex;gap:8px;margin-top:16px}
+.row button{flex:1}
+</style>
+</head>
+<body>
+<div id="app">
+  <h1>Шахматы</h1>
+  <section id="setup">
+    <div class="lbl">Сложность</div>
+    <div class="seg" id="lvl">
+      <button data-v="1">Новичок</button><button data-v="2" class="on">Лёгкий</button><button data-v="3">Средний</button><button data-v="4">Сложный</button>
+    </div>
+    <div class="lbl">Твоя сторона</div>
+    <div class="seg" id="side">
+      <button data-v="w" class="on">Белые</button><button data-v="b">Чёрные</button><button data-v="r">Случайно</button>
+    </div>
+    <button id="start" class="primary">Начать игру</button>
+  </section>
+  <section id="game" hidden>
+    <div id="status"></div>
+    <div id="board"></div>
+    <div class="row"><button id="undo">Отменить ход</button><button id="new">Новая игра</button></div>
+  </section>
+</div>
+<script>
+(()=>{
+const tg=window.Telegram&&Telegram.WebApp;
+if(tg){tg.ready();tg.expand();}
+//ENGINE
+const ND=[-33,-31,-18,-14,14,18,31,33],KD=[-17,-16,-15,-1,1,15,16,17],BD=[-17,-15,15,17],RD=[-16,-1,1,16];
+const V=[0,100,320,330,500,900,0],INF=1e9,MATE=1e6;
+const CR={4:~3,0:~2,7:~1,116:~12,112:~8,119:~4};
+function newState(){
+  const b=new Int8Array(128);
+  for(let f=0;f<8;f++){const p=[4,2,3,5,6,3,2,4][f];b[f]=p;b[16+f]=1;b[96+f]=-1;b[112+f]=-p;}
+  return {b,side:1,castle:15,ep:-1,half:0,k:[116,4]};
+}
+function attacked(b,sq,by){
+  for(const d of by>0?[-15,-17]:[15,17]){const s=sq+d;if(!(s&136)&&b[s]===by)return true;}
+  for(const d of ND){const s=sq+d;if(!(s&136)&&b[s]===2*by)return true;}
+  for(const d of KD){const s=sq+d;if(!(s&136)&&b[s]===6*by)return true;}
+  for(const d of BD){let s=sq+d;while(!(s&136)){const p=b[s];if(p){if(p===3*by||p===5*by)return true;break;}s+=d;}}
+  for(const d of RD){let s=sq+d;while(!(s&136)){const p=b[s];if(p){if(p===4*by||p===5*by)return true;break;}s+=d;}}
+  return false;
+}
+function gen(S,caps){
+  const b=S.b,c=S.side,mv=[];
+  const add=(f,t,pr,fl)=>{const cp=Math.abs(b[t]);mv.push({f,t,pr:pr||0,fl:fl||0,sc:(cp?10*cp+100-Math.abs(b[f]):0)+(pr?500:0)});};
+  for(let s=0;s<120;s++){
+    if(s&136){s+=7;continue;}
+    const t=b[s]*c;if(t<=0)continue;
+    if(t===1){
+      const f=16*c,last=c>0?7:0,st=c>0?1:6;
+      let to=s+f;
+      if(!b[to]){
+        if(to>>4===last)add(s,to,5);
+        else if(!caps){add(s,to);if(s>>4===st&&!b[to+f])add(s,to+f,0,1);}
+      }
+      for(const d of [f-1,f+1]){
+        to=s+d;if(to&136)continue;
+        if(b[to]*c<0)add(s,to,to>>4===last?5:0);
+        else if(to===S.ep)add(s,to,0,2);
+      }
+    }else if(t===2||t===6){
+      for(const d of t===2?ND:KD){const to=s+d;if(to&136||b[to]*c>0)continue;if(caps&&!b[to])continue;add(s,to);}
+      if(t===6&&!caps){
+        const o=c>0?0:112,kr=c>0?1:4,qr=c>0?2:8;
+        if(s===o+4&&!attacked(b,s,-c)){
+          if((S.castle&kr)&&!b[o+5]&&!b[o+6]&&!attacked(b,o+5,-c)&&!attacked(b,o+6,-c))add(s,o+6,0,3);
+          if((S.castle&qr)&&!b[o+1]&&!b[o+2]&&!b[o+3]&&!attacked(b,o+3,-c)&&!attacked(b,o+2,-c))add(s,o+2,0,3);
+        }
+      }
+    }else{
+      for(const d of t===3?BD:t===4?RD:BD.concat(RD)){
+        let to=s+d;
+        while(!(to&136)){
+          if(b[to]*c>0)break;
+          if(b[to]){add(s,to);break;}
+          if(!caps)add(s,to);
+          to+=d;
+        }
+      }
+    }
+  }
+  return mv;
+}
+function make(S,m){
+  const b=S.b,c=S.side,ki=c>0?1:0,p=b[m.f];
+  const u={ep:S.ep,ca:S.castle,h:S.half,k:S.k[ki],cap:b[m.t],cs:-1};
+  b[m.f]=0;
+  if(m.fl===2){u.cs=m.t-16*c;u.cap=b[u.cs];b[u.cs]=0;}
+  b[m.t]=m.pr?m.pr*c:p;
+  if(m.fl===3){if(m.t>m.f){b[m.t-1]=b[m.t+1];b[m.t+1]=0;}else{b[m.t+1]=b[m.t-2];b[m.t-2]=0;}}
+  if(p*c===6)S.k[ki]=m.t;
+  S.castle&=(CR[m.f]??-1)&(CR[m.t]??-1);
+  S.ep=m.fl===1?m.f+16*c:-1;
+  S.half=(p*c===1||u.cap)?0:S.half+1;
+  S.side=-c;
+  return u;
+}
+function unmake(S,m,u){
+  const b=S.b,c=-S.side,ki=c>0?1:0;
+  S.side=c;
+  b[m.f]=m.pr?c:b[m.t];
+  b[m.t]=0;
+  if(m.fl===2)b[u.cs]=u.cap;else b[m.t]=u.cap;
+  if(m.fl===3){if(m.t>m.f){b[m.t+1]=b[m.t-1];b[m.t-1]=0;}else{b[m.t-2]=b[m.t+1];b[m.t+1]=0;}}
+  S.ep=u.ep;S.castle=u.ca;S.half=u.h;S.k[ki]=u.k;
+}
+function legal(S){
+  const c=S.side,ki=c>0?1:0,o=[];
+  for(const m of gen(S)){const u=make(S,m);if(!attacked(S.b,S.k[ki],-c))o.push(m);unmake(S,m,u);}
+  return o;
+}
+let jit=0;
+function ev(S){
+  const b=S.b;let sc=0,np=0;
+  for(let s=0;s<120;s++){if(s&136){s+=7;continue;}const t=Math.abs(b[s]);if(t>1&&t<6)np+=V[t];}
+  const eg=np<2600;
+  for(let s=0;s<120;s++){
+    if(s&136){s+=7;continue;}
+    const p=b[s];if(!p)continue;
+    const t=Math.abs(p),c=p>0?1:-1,r=c>0?s>>4:7-(s>>4),f=s&7;
+    const cf=3.5-Math.abs(f-3.5),cen=cf+3.5-Math.abs((s>>4)-3.5);
+    let v=V[t];
+    if(t===1)v+=r*7+cf*2;
+    else if(t===2)v+=cen*7;
+    else if(t===3)v+=cen*4;
+    else if(t===4)v+=r===6?15:0;
+    else if(t===5)v+=cen;
+    else v+=eg?cen*10:((f<3||f>5)&&r===0?25:0)-cen*3;
+    sc+=c*v;
+  }
+  if(jit)sc+=(Math.random()-.5)*jit;
+  return S.side*sc;
+}
+let nodes=0,stop=false,deadline=0;
+const tick=()=>{if((++nodes&1023)===0&&performance.now()>deadline)stop=true;return stop;};
+const byScore=(x,y)=>y.sc-x.sc;
+function qs(S,a,bt,q){
+  if(tick())return 0;
+  const st=ev(S);
+  if(st>=bt)return st;
+  if(st>a)a=st;
+  if(q>=5)return st;
+  const c=S.side,ki=c>0?1:0;
+  for(const m of gen(S,true).sort(byScore)){
+    const u=make(S,m);
+    if(attacked(S.b,S.k[ki],-c)){unmake(S,m,u);continue;}
+    const v=-qs(S,-bt,-a,q+1);unmake(S,m,u);
+    if(stop)return 0;
+    if(v>=bt)return v;
+    if(v>a)a=v;
+  }
+  return a;
+}
+function nm(S,d,a,bt,ply){
+  if(tick())return 0;
+  if(S.half>=100)return 0;
+  if(d<=0)return qs(S,a,bt,0);
+  const c=S.side,ki=c>0?1:0;
+  let best=-INF,n=0;
+  for(const m of gen(S).sort(byScore)){
+    const u=make(S,m);
+    if(attacked(S.b,S.k[ki],-c)){unmake(S,m,u);continue;}
+    n++;
+    const v=-nm(S,d-1,-bt,-a,ply+1);unmake(S,m,u);
+    if(stop)return 0;
+    if(v>best){best=v;if(v>a)a=v;if(a>=bt)break;}
+  }
+  if(!n)return attacked(S.b,S.k[ki],-c)?-MATE+ply:0;
+  return best;
+}
+function think(S,L){
+  const ms=legal(S);
+  if(!ms.length)return null;
+  if(ms.length===1)return ms[0];
+  jit=L.j;nodes=0;stop=false;deadline=performance.now()+L.t;
+  let best=ms[0];
+  for(let d=1;d<=L.d;d++){
+    ms.sort(byScore);
+    let a=-INF,bm=null;
+    for(const m of ms){
+      const u=make(S,m);
+      const v=-nm(S,d-1,-INF,L.n?INF:-a,1);unmake(S,m,u);
+      if(stop)break;
+      m.sc=v;if(v>a){a=v;bm=m;}
+    }
+    if(stop)break;
+    best=bm;
+  }
+  if(L.n){let bv=-INF;for(const m of ms){const v=m.sc+(Math.random()*2-1)*L.n;if(v>bv){bv=v;best=m;}}}
+  return best;
+}
+//END
+const SY={1:'♟',2:'♞',3:'♝',4:'♜',5:'♛',6:'♚'};
+const LV={1:{d:1,n:250,j:0,t:500},2:{d:2,n:90,j:0,t:800},3:{d:4,n:0,j:8,t:2000},4:{d:6,n:0,j:4,t:3500}};
+const $=id=>document.getElementById(id);
+let S,hist,keys,pm=null,me=1,lvl=2,pick='w',sel=-1,targets=[],last=null,over=false,busy=false,resText='',gid=0;
+const cl=()=>({b:S.b.slice(),side:S.side,castle:S.castle,ep:S.ep,half:S.half,k:S.k.slice()});
+const key=()=>S.b.join('')+S.side+S.castle+S.ep;
+function insuf(){let n=0,t=0;for(let s=0;s<120;s++){if(s&136){s+=7;continue;}const p=Math.abs(S.b[s]);if(p&&p!==6){n++;t=p;}}return n===0||(n===1&&(t===2||t===3));}
+function result(){
+  const c=S.side,chk=attacked(S.b,S.k[c>0?1:0],-c);
+  if(!legal(S).length)return chk?(c===me?'Мат. Ты проиграл':'Мат. Ты победил!'):'Пат. Ничья';
+  if(S.half>=100)return 'Ничья по правилу 50 ходов';
+  if(keys.filter(k=>k===keys[keys.length-1]).length>=3)return 'Ничья: тройное повторение';
+  if(insuf())return 'Ничья: недостаточно материала';
+  return null;
+}
+function render(){
+  const ki=S.side>0?1:0,chk=attacked(S.b,S.k[ki],-S.side);
+  let h='';
+  for(let i=0;i<64;i++){
+    const r=me===1?7-(i>>3):i>>3,f=me===1?i&7:7-(i&7),s=r*16+f,p=S.b[s];
+    const cls=['sq',(r+f)&1?'lt':'dk'];
+    if(last&&(s===last.f||s===last.t))cls.push('lm');
+    if(pm&&(s===pm.f||s===pm.t))cls.push('pm');
+    if(s===sel)cls.push('sel');
+    if(chk&&s===S.k[ki])cls.push('chk');
+    if(targets.some(m=>m.t===s)){cls.push('mv');if(p)cls.push('cp');}
+    h+=`<div class="${cls.join(' ')}" data-s="${s}">${p?`<span class="${p>0?'w':'b'}">${SY[Math.abs(p)]}\uFE0E</span>`:''}</div>`;
+  }
+  $('board').innerHTML=h;
+  $('status').textContent=over?resText:(busy?'Компьютер думает…'+(pm?' ход заготовлен':''):'Твой ход')+(chk&&!busy?' · шах':'');
+}
+function doMove(m){
+  hist.push({st:cl(),last});
+  make(S,m);last=m;keys.push(key());
+  const r=result();
+  if(r){over=true;resText=r;}
+  render();
+}
+function engine(){
+  busy=true;render();
+  const g=gid;
+  setTimeout(()=>{
+    if(g!==gid)return;
+    const t0=performance.now();
+    const m=think(S,LV[lvl]);
+    setTimeout(()=>{
+      if(g!==gid)return;
+      busy=false;sel=-1;targets=[];
+      if(m)doMove(m);else render();
+      if(!over)tryPremove();
+    },Math.max(0,1000-(performance.now()-t0)));
+  },40);
+}
+function tryPremove(){
+  if(!pm)return;
+  const p=pm;pm=null;
+  const m=legal(S).find(x=>x.f===p.f&&x.t===p.t);
+  if(m){doMove(m);if(!over)engine();}else render();
+}
+function click(s){
+  if(over)return;
+  if(busy||S.side!==me){
+    if(sel>=0){if(s===sel)sel=-1;else if(S.b[s]*me>0)sel=s;else{pm={f:sel,t:s};sel=-1;}}
+    else if(pm&&s===pm.f)pm=null;
+    else if(S.b[s]*me>0)sel=s;
+    render();return;
+  }
+  const m=targets.find(m=>m.t===s);
+  if(sel>=0&&m){sel=-1;targets=[];doMove(m);if(!over)engine();return;}
+  if(S.b[s]*me>0){sel=s;targets=legal(S).filter(m=>m.f===s);}else{sel=-1;targets=[];}
+  render();
+}
+function startGame(){
+  gid++;pm=null;
+  me=pick==='r'?(Math.random()<.5?1:-1):pick==='w'?1:-1;
+  S=newState();hist=[];keys=[key()];last=null;over=false;busy=false;sel=-1;targets=[];
+  render();
+  if(me===-1)engine();
+}
+function undo(){
+  if(busy||!hist.length)return;
+  do{const h=hist.pop();S=h.st;last=h.last;keys.pop();}while(hist.length&&S.side!==me);
+  over=false;sel=-1;targets=[];pm=null;
+  if(S.side!==me)engine();else render();
+}
+function seg(id,cb){
+  $(id).onclick=e=>{
+    const b=e.target.closest('button');if(!b)return;
+    [...$(id).children].forEach(x=>x.classList.toggle('on',x===b));
+    cb(b.dataset.v);
+  };
+}
+seg('lvl',v=>lvl=+v);
+seg('side',v=>pick=v);
+$('board').onclick=e=>{const q=e.target.closest('.sq');if(q)click(+q.dataset.s);};
+$('start').onclick=()=>{$('setup').hidden=true;$('game').hidden=false;startGame();};
+$('new').onclick=()=>{gid++;busy=false;$('game').hidden=true;$('setup').hidden=false;};
+$('undo').onclick=undo;
+})();
+</script>
+</body>
+</html>
